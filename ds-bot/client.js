@@ -93660,6 +93660,10 @@ function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = fa
   const [draft, setDraft] = (0, import_react87.useState)(() => initialDraft(watch2, start, roster));
   const [busy, setBusy] = (0, import_react87.useState)(false);
   const [error, setError] = (0, import_react87.useState)("");
+  const mountedRef = (0, import_react87.useRef)(true);
+  (0, import_react87.useEffect)(() => () => {
+    mountedRef.current = false;
+  }, []);
   const formRef = (0, import_react87.useRef)(null);
   const set = (patch) => setDraft((prev) => ({ ...prev, ...patch }));
   const targetOptions = (0, import_react87.useMemo)(() => {
@@ -93731,11 +93735,12 @@ function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = fa
     };
     void Promise.resolve(actions.eventsWatchSave(payload)).then(
       (res) => {
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
         if (res?.watch) upsertWatchInStore(res.watch);
         onSaved?.(res?.watch ?? null);
       },
       (failure) => {
+        if (!mountedRef.current) return;
         setBusy(false);
         setError(hostText(failure?.message ?? String(failure)));
       }
@@ -94569,6 +94574,10 @@ function TimelineRow({ item, roster, actions }) {
 function DeadLetterRow({ item, roster, actions, readOnly, onReplayed }) {
   const [busy, setBusy] = (0, import_react87.useState)(false);
   const [error, setError] = (0, import_react87.useState)("");
+  const mountedRef = (0, import_react87.useRef)(true);
+  (0, import_react87.useEffect)(() => () => {
+    mountedRef.current = false;
+  }, []);
   const env = item.event ?? item.envelope ?? null;
   const sourceKind = String(env?.source?.kind ?? item.source?.kind ?? item.sourceKind ?? item.watchKind ?? "").trim();
   const sourceName = String(env?.source?.name ?? item.source?.name ?? item.sourceName ?? item.watchName ?? "").trim();
@@ -94673,33 +94682,59 @@ function EventsPage({ roster, actions, start = null }) {
   const [dlqLoaded, setDlqLoaded] = (0, import_react87.useState)(false);
   const [dlqError, setDlqError] = (0, import_react87.useState)("");
   const [dlqNotice, setDlqNotice] = (0, import_react87.useState)("");
+  const mountedRef = (0, import_react87.useRef)(true);
+  (0, import_react87.useEffect)(() => () => {
+    mountedRef.current = false;
+  }, []);
+  const formSessionRef = (0, import_react87.useRef)(0);
+  const timelineReqRef = (0, import_react87.useRef)(0);
+  const dlqReqRef = (0, import_react87.useRef)(0);
+  const openNewForm = () => {
+    formSessionRef.current += 1;
+    setEditingId(null);
+    setAdding(true);
+  };
+  const openEditForm = (targetWatch) => {
+    formSessionRef.current += 1;
+    setAdding(false);
+    setEditingId(targetWatch.id);
+  };
+  const closeForm = () => {
+    formSessionRef.current += 1;
+    setAdding(false);
+    setEditingId(null);
+  };
   const loadTimeline = () => {
     if (typeof actions?.eventsList !== "function") return;
+    const reqId = ++timelineReqRef.current;
     setEventsError("");
     void Promise.resolve(actions.eventsList({ limit: 50 })).then(
       (res) => {
+        if (!mountedRef.current || timelineReqRef.current !== reqId) return;
         setEvents(Array.isArray(res?.events) ? res.events : []);
         setEventsLoaded(true);
       },
       (failure) => {
-        if (isEventsUnavailableError(failure)) return;
+        if (!mountedRef.current || timelineReqRef.current !== reqId) return;
         setEventsLoaded(true);
-        setEventsError(hostText(failure?.message ?? String(failure)));
+        setEventsError(isEventsUnavailableError(failure) ? t("Watches are not enabled on this host") : hostText(failure?.message ?? String(failure)));
       }
     );
   };
   const loadDlq = () => {
     if (typeof actions?.eventsDlqList !== "function") return;
+    const reqId = ++dlqReqRef.current;
     setDlqError("");
     void Promise.resolve(actions.eventsDlqList({ limit: 50 })).then(
       (res) => {
+        if (!mountedRef.current || dlqReqRef.current !== reqId) return;
         setDlq(Array.isArray(res?.items) ? res.items : []);
         setDlqLoaded(true);
       },
       (failure) => {
-        if (isEventsUnavailableError(failure)) return;
+        if (!mountedRef.current || dlqReqRef.current !== reqId) return;
         setDlqLoaded(true);
-        setDlqError(hostText(failure?.message ?? String(failure)));
+        setDlqError(isEventsUnavailableError(failure) ? t("Watches are not enabled on this host") : hostText(failure?.message ?? String(failure)));
       }
     );
   };
@@ -94767,10 +94802,7 @@ function EventsPage({ roster, actions, start = null }) {
         className: "bt-soft bt-soft-sm bt-with-icon",
         disabled: readOnly,
         onClick: () => {
-          if (!readOnly) {
-            setEditingId(null);
-            setAdding(true);
-          }
+          if (!readOnly) openNewForm();
         }
       }, (0, import_react87.createElement)(PlusIcon), t("New watch")) : null
     ) : null
@@ -94824,22 +94856,22 @@ function EventsPage({ roster, actions, start = null }) {
           (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void store.refresh() }, t("Retry"))
         )
       ) : null,
-      (adding || editing) && !readOnly ? (0, import_react87.createElement)(WatchForm, {
-        key: editing?.id ?? "new",
-        watch: editing,
-        start: ownerFilter ?? start,
-        roster,
-        actions,
-        readOnly,
-        onSaved: () => {
-          setAdding(false);
-          setEditingId(null);
-        },
-        onCancel: () => {
-          setAdding(false);
-          setEditingId(null);
-        }
-      }) : null,
+      (adding || editing) && !readOnly ? (() => {
+        const activeFormSession = formSessionRef.current;
+        return (0, import_react87.createElement)(WatchForm, {
+          key: editing?.id ?? "new",
+          watch: editing,
+          start: ownerFilter ?? start,
+          roster,
+          actions,
+          readOnly,
+          onSaved: () => {
+            if (formSessionRef.current !== activeFormSession) return;
+            closeForm();
+          },
+          onCancel: closeForm
+        });
+      })() : null,
       filteredWatches.length === 0 ? !adding && !editing ? (0, import_react87.createElement)(
         "div",
         { className: "bt-set-card" },
@@ -94853,10 +94885,7 @@ function EventsPage({ roster, actions, start = null }) {
           roster,
           actions,
           readOnly,
-          onEdit: (targetWatch) => {
-            setAdding(false);
-            setEditingId(targetWatch.id);
-          }
+          onEdit: openEditForm
         }))
       )
     ) : null,
@@ -94929,6 +94958,7 @@ function EventsPage({ roster, actions, start = null }) {
           actions,
           readOnly,
           onReplayed: (replayedId) => {
+            dlqReqRef.current += 1;
             setDlq((prev) => prev.filter((entry) => entry.id !== replayedId));
             setDlqNotice(t("Event replayed"));
           }
@@ -115619,6 +115649,7 @@ function WatchIslandPod({
   const [confirmDeleteId, setConfirmDeleteId] = (0, import_react122.useState)(null);
   const [localUndo, setLocalUndo] = (0, import_react122.useState)(null);
   const [errorState, setErrorState] = (0, import_react122.useState)(() => ({ targetKey: "", message: "" }));
+  const [undoErrorState, setUndoErrorState] = (0, import_react122.useState)(() => ({ targetKey: "", undoId: "", message: "" }));
   const localUndoAbsentRef = (0, import_react122.useRef)({ id: null, absent: false });
   const targetKeyRef = (0, import_react122.useRef)(targetKey);
   targetKeyRef.current = targetKey;
@@ -115629,6 +115660,7 @@ function WatchIslandPod({
   const busyId = busyState.targetKey === targetKey ? busyState.id : null;
   const error = errorState.targetKey === targetKey ? errorState.message : "";
   const clearError = () => setErrorState((prev) => prev.message === "" && prev.targetKey === "" ? prev : { targetKey: "", message: "" });
+  const clearUndoError = () => setUndoErrorState((prev) => prev.message === "" && prev.undoId === "" && prev.targetKey === "" ? prev : { targetKey: "", undoId: "", message: "" });
   const clearBusy = () => setBusyState((prev) => prev.id === null && prev.targetKey === "" ? prev : { targetKey: "", id: null });
   const releaseBusy = (actionTargetKey, id) => setBusyState((prev) => prev.targetKey === actionTargetKey && prev.id === id ? { targetKey: "", id: null } : prev);
   if (!isControlledUndo && localUndo) {
@@ -115661,6 +115693,7 @@ function WatchIslandPod({
     setConfirmDeleteId(null);
     setLocalUndo(null);
     clearError();
+    clearUndoError();
     clearBusy();
   }, [targetKey]);
   (0, import_react122.useEffect)(() => {
@@ -115676,6 +115709,11 @@ function WatchIslandPod({
     if (localUndoReenabled) setLocalUndo(null);
   }, [localUndoReenabled]);
   const activeUndo = isControlledUndo ? undo : localUndoReenabled ? null : localUndo;
+  const activeUndoId = activeUndo?.id ?? "";
+  (0, import_react122.useEffect)(() => {
+    setUndoErrorState((prev) => prev.undoId !== "" && prev.undoId !== activeUndoId ? { targetKey: "", undoId: "", message: "" } : prev);
+  }, [activeUndoId]);
+  const compactUndoError = undoErrorState.targetKey === targetKey && undoErrorState.undoId === activeUndoId ? undoErrorState.message : "";
   const total = active + paused + errorCount;
   if (total <= 0 && !activeUndo) return null;
   const badgeCount = items.length > 0 ? items.length : total;
@@ -115685,11 +115723,12 @@ function WatchIslandPod({
   const dotTone = hasError ? "danger" : hasPaused ? "warn" : total > 0 ? "green" : null;
   const label = islandBarLabel({ items, active, paused, errorCount, undo: activeUndo });
   const meta = total > 0 && !hasPaused && !hasError && active === 1 ? t("Watching") : void 0;
-  const runAction = (id, fn2, onSuccess) => {
+  const runAction = (id, fn2, onSuccess, onError) => {
     if (readOnly || busyId !== null) return;
     const actionTargetKey = targetKey;
     setBusyState({ targetKey: actionTargetKey, id });
     clearError();
+    clearUndoError();
     void Promise.resolve(fn2()).then(
       (res) => {
         releaseBusy(actionTargetKey, id);
@@ -115698,9 +115737,12 @@ function WatchIslandPod({
       },
       (failure) => {
         releaseBusy(actionTargetKey, id);
-        if (targetKeyRef.current === actionTargetKey && openRef.current) {
-          setErrorState({ targetKey: actionTargetKey, message: hostText(failure?.message ?? String(failure)) });
+        if (targetKeyRef.current !== actionTargetKey) return;
+        const message = hostText(failure?.message ?? String(failure));
+        if (openRef.current) {
+          setErrorState({ targetKey: actionTargetKey, message });
         }
+        onError?.(message, actionTargetKey);
       }
     );
   };
@@ -115731,8 +115773,13 @@ function WatchIslandPod({
       entry.id,
       () => actions.eventsWatchToggle(entry.id, true),
       () => {
+        clearUndoError();
         clearDisabledWatchUndo(entry.id);
         if (!isControlledUndo) setLocalUndo((prev) => prev?.id === entry.id ? null : prev);
+      },
+      (message, actionTargetKey) => {
+        setUndoErrorState({ targetKey: actionTargetKey, undoId: entry.id, message });
+        setDisabledWatchUndo(entry);
       }
     );
   };
@@ -115776,22 +115823,25 @@ function WatchIslandPod({
   };
   if (total <= 0 && activeUndo) {
     return (0, import_react122.createElement)(IslandPod, {
+      dotTone: compactUndoError ? "danger" : null,
       icon: (0, import_react122.createElement)(WatchIcon),
       label,
+      meta: compactUndoError || void 0,
       expandable: false,
       barClassName: "bt-watch-island-bar",
       barAttrs: {
-        role: "status",
+        role: compactUndoError ? "alert" : "status",
         "data-watch-island": "",
-        "data-tone": "muted",
-        "data-watch-undo": activeUndo.id
+        "data-tone": compactUndoError ? "error" : "muted",
+        "data-watch-undo": activeUndo.id,
+        ...compactUndoError ? { "data-watch-undo-error": "" } : {}
       },
       action: (0, import_react122.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm bt-island-conn-btn",
         disabled: readOnly || busyId !== null,
         onClick: () => undoDisable(activeUndo)
-      }, t("Undo"))
+      }, compactUndoError ? t("Retry") : t("Undo"))
     });
   }
   const footText = statusParts({ active, paused, errorCount }).join(" · ");

@@ -1930,3 +1930,207 @@ test('WatchIslandPod scopes busyId to targetKey so in-flight actions on Bot A ne
   assert.deepEqual(calls, ['w-http', 'w-mail'])
   cleanup()
 })
+
+test('EventsPage keeps Watch B edit form open when an earlier save for Watch A resolves late', async (t) => {
+  stubBrowserGlobals(t)
+  let resolveSaveA = null
+  const actions = {
+    eventsWatchesList: async () => ({ watches: [SAMPLE_WATCHES[0], SAMPLE_WATCHES[1]] }),
+    eventsWatchSave: (payload) => new Promise((resolve) => {
+      if (payload.id === 'w-gh') resolveSaveA = () => resolve({ watch: { ...SAMPLE_WATCHES[0], ...payload } })
+      else resolve({ watch: { ...SAMPLE_WATCHES[1], ...payload } })
+    }),
+  }
+  const { renderPage, cleanup } = mountHarness(actions)
+  renderPage()
+  await flushMicrotasks()
+  let tree = renderPage()
+
+  // Open Edit for Watch A (`w-gh`) and submit save (stays pending).
+  const rowA = findAll(tree, n => n.props?.['data-watch-id'] === 'w-gh')[0]
+  findAll(rowA, n => n.type === 'button' && n.props['aria-label'] === 'Edit watch')[0].props.onClick()
+  tree = renderPage()
+  findAll(tree, n => n.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  tree = renderPage()
+
+  // While Watch A save is still in flight, click Edit on Watch B (`w-http`).
+  const rowB = findAll(tree, n => n.props?.['data-watch-id'] === 'w-http')[0]
+  findAll(rowB, n => n.type === 'button' && n.props['aria-label'] === 'Edit watch')[0].props.onClick()
+  tree = renderPage()
+  assert.equal(findAll(tree, n => n.type === 'form').length, 1)
+  const nameInputBefore = findAll(tree, n => n.type === 'input' && n.props.value === 'Health endpoint')[0]
+  assert.ok(nameInputBefore, 'Watch B edit form must be open')
+
+  // Watch A save now resolves -> MUST NOT close Watch B's form!
+  resolveSaveA()
+  await flushMicrotasks()
+  tree = renderPage()
+  assert.equal(findAll(tree, n => n.type === 'form').length, 1, 'late save callback for Watch A must not close Watch B edit form')
+  const nameInputAfter = findAll(tree, n => n.type === 'input' && n.props.value === 'Health endpoint')[0]
+  assert.ok(nameInputAfter, 'Watch B unsaved edit form must stay intact')
+  cleanup()
+})
+
+test('WatchIslandPod compact undo bar surfaces Undo failure with Retry even when panel is closed', async () => {
+  const { React, render, flushEffects, cleanup } = makeReact()
+  const mod = loadFromBundle(bundleCode, React)
+  mod.resetEventsStore()
+
+  let attempts = 0
+  const actions = {
+    eventsWatchToggle: async (id, enabled) => {
+      attempts += 1
+      if (attempts === 1) throw new Error('Host temporarily unavailable')
+      return { watch: { ...SAMPLE_WATCHES[0], id, enabled, status: 'active' } }
+    },
+  }
+  const undoEntry = { id: 'w-gh', name: 'PR watcher', targetKey: 'bot:chief' }
+  const renderCompact = () => {
+    const tree = render(React.createElement(mod.WatchIslandPod, {
+      watches: [],
+      active: 0,
+      paused: 0,
+      errorCount: 0,
+      undo: undoEntry,
+      roster: ROSTER,
+      targetKey: 'bot:chief',
+      actions,
+      open: false,
+      onToggle: () => {},
+    }))
+    flushEffects()
+    return tree
+  }
+
+  let tree = renderCompact()
+  const undoBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Undo')[0]
+  assert.ok(undoBtn)
+  undoBtn.props.onClick()
+  await flushMicrotasks()
+  tree = renderCompact()
+
+  // Failure must surface on the compact bar with role="alert", error tone, and Retry button!
+  const bar = findAll(tree, n => n.props?.['data-watch-island'] !== undefined)[0]
+  assert.equal(bar.props.role, 'alert')
+  assert.equal(bar.props['data-tone'], 'error')
+  assert.match(textOf(bar), /Host temporarily unavailable/)
+  const retryBtn = findAll(bar, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+  assert.ok(retryBtn, 'failed compact undo bar must offer Retry')
+
+  // Clicking Retry succeeds and clears the error.
+  retryBtn.props.onClick()
+  await flushMicrotasks()
+  tree = renderCompact()
+  assert.equal(attempts, 2)
+  const barAfter = findAll(tree, n => n.props?.['data-watch-island'] !== undefined)[0]
+  assert.equal(barAfter.props['data-tone'], 'muted')
+  cleanup()
+})
+
+test('EventsPage exits Loading with retryable error on partial unavailable Timeline/DLQ endpoints and guards stale DLQ/Timeline responses', async () => {
+  // 1) Partial protocol: watches work, but Timeline & DLQ endpoints return unknown endpoint (404).
+  let failTimeline = true
+  let failDlq = true
+  const partialActions = {
+    eventsWatchesList: async () => ({ watches: SAMPLE_WATCHES }),
+    eventsList: async () => {
+      if (failTimeline) throw Object.assign(new Error('Unknown endpoint: events-list'), { code: 'HTTP_404', status: 404 })
+      return { events: SAMPLE_EVENTS }
+    },
+    eventsDlqList: async () => {
+      if (failDlq) throw Object.assign(new Error('Unknown endpoint: events-dlq-list'), { code: 'HTTP_404', status: 404 })
+      return { items: SAMPLE_DLQ }
+    },
+  }
+  const h1 = mountHarness(partialActions)
+  h1.renderPage()
+  await flushMicrotasks()
+  let tree = h1.renderPage()
+
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Timeline')[0].props.onClick()
+  tree = h1.renderPage()
+  await flushMicrotasks()
+  tree = h1.renderPage()
+  assert.doesNotMatch(textOf(tree), /Loading…/, 'Timeline must exit Loading when endpoint is unavailable')
+  assert.match(textOf(tree), /Watches are not enabled on this host/)
+  const retryTl = findAll(tree, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+  assert.ok(retryTl)
+  failTimeline = false
+  retryTl.props.onClick()
+  await flushMicrotasks()
+  tree = h1.renderPage()
+  assert.match(textOf(tree), /CI checks passed on PR #101/)
+
+  findAll(tree, n => n.type === 'button' && /Dead letters/.test(textOf(n)))[0].props.onClick()
+  tree = h1.renderPage()
+  await flushMicrotasks()
+  tree = h1.renderPage()
+  assert.doesNotMatch(textOf(tree), /Loading…/, 'DLQ must exit Loading when endpoint is unavailable')
+  assert.match(textOf(tree), /Watches are not enabled on this host/)
+  failDlq = false
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Retry')[0].props.onClick()
+  await flushMicrotasks()
+  tree = h1.renderPage()
+  assert.match(textOf(tree), /Health endpoint returned 503/)
+  h1.cleanup()
+
+  // 2) Stale DLQ refresh started before a successful replay must NOT resurrect the replayed row;
+  //    stale Timeline refresh must NOT overwrite a newer Timeline refresh!
+  let resolveStaleDlq = null
+  let dlqCalls = 0
+  let resolveTl1 = null
+  let resolveTl2 = null
+  let tlCalls = 0
+  const raceActions = {
+    eventsWatchesList: async () => ({ watches: SAMPLE_WATCHES }),
+    eventsList: () => {
+      tlCalls += 1
+      if (tlCalls === 1) return new Promise(resolve => { resolveTl1 = resolve })
+      return new Promise(resolve => { resolveTl2 = resolve })
+    },
+    eventsDlqList: () => {
+      dlqCalls += 1
+      if (dlqCalls === 1) return Promise.resolve({ items: [SAMPLE_DLQ[0]] })
+      return new Promise(resolve => { resolveStaleDlq = resolve })
+    },
+    eventsDlqReplay: async () => ({ ok: true, replayed: true }),
+  }
+  const h2 = mountHarness(raceActions)
+  h2.renderPage()
+  await flushMicrotasks()
+  let t2 = h2.renderPage()
+
+  // Switch to DLQ, load initial item, then trigger a refresh (in-flight) and immediately replay the item.
+  findAll(t2, n => n.type === 'button' && /Dead letters/.test(textOf(n)))[0].props.onClick()
+  t2 = h2.renderPage()
+  await flushMicrotasks()
+  t2 = h2.renderPage()
+  findAll(t2, n => n.type === 'button' && n.props['aria-label'] === 'Refresh')[0].props.onClick()
+  t2 = h2.renderPage()
+  findAll(t2, n => n.type === 'button' && textOf(n) === 'Replay')[0].props.onClick()
+  await flushMicrotasks()
+  t2 = h2.renderPage()
+  assert.match(textOf(t2), /No dead letters\./)
+
+  // Now the older in-flight DLQ list response returns containing the already-replayed item -> MUST be ignored!
+  resolveStaleDlq({ items: [SAMPLE_DLQ[0]] })
+  await flushMicrotasks()
+  t2 = h2.renderPage()
+  assert.match(textOf(t2), /No dead letters\./, 'stale DLQ refresh response must not resurrect replayed item')
+
+  // Switch to Timeline: request 1 starts, click Refresh to start request 2, resolve 2 first then stale 1.
+  findAll(t2, n => n.type === 'button' && textOf(n) === 'Timeline')[0].props.onClick()
+  t2 = h2.renderPage()
+  findAll(t2, n => n.type === 'button' && n.props['aria-label'] === 'Refresh')[0].props.onClick()
+  t2 = h2.renderPage()
+  resolveTl2({ events: [SAMPLE_EVENTS[1]] })
+  await flushMicrotasks()
+  t2 = h2.renderPage()
+  assert.match(textOf(t2), /Reviewer-Neon completed turn/)
+  resolveTl1({ events: [SAMPLE_EVENTS[0]] })
+  await flushMicrotasks()
+  t2 = h2.renderPage()
+  assert.match(textOf(t2), /Reviewer-Neon completed turn/, 'stale Timeline response must not overwrite newer response')
+  assert.doesNotMatch(textOf(t2), /CI checks passed on PR #101/)
+  h2.cleanup()
+})

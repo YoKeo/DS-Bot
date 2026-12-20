@@ -83,6 +83,7 @@ export function WatchIslandPod({
   const [confirmDeleteId, setConfirmDeleteId] = useState(null)
   const [localUndo, setLocalUndo] = useState(null)
   const [errorState, setErrorState] = useState(() => ({ targetKey: '', message: '' }))
+  const [undoErrorState, setUndoErrorState] = useState(() => ({ targetKey: '', undoId: '', message: '' }))
   const localUndoAbsentRef = useRef({ id: null, absent: false })
   const targetKeyRef = useRef(targetKey)
   targetKeyRef.current = targetKey
@@ -93,6 +94,9 @@ export function WatchIslandPod({
   const busyId = busyState.targetKey === targetKey ? busyState.id : null
   const error = errorState.targetKey === targetKey ? errorState.message : ''
   const clearError = () => setErrorState(prev => (prev.message === '' && prev.targetKey === '' ? prev : { targetKey: '', message: '' }))
+  const clearUndoError = () => setUndoErrorState(prev => (
+    prev.message === '' && prev.undoId === '' && prev.targetKey === '' ? prev : { targetKey: '', undoId: '', message: '' }
+  ))
   const clearBusy = () => setBusyState(prev => (prev.id === null && prev.targetKey === '' ? prev : { targetKey: '', id: null }))
   const releaseBusy = (actionTargetKey, id) => setBusyState(prev => (
     prev.targetKey === actionTargetKey && prev.id === id ? { targetKey: '', id: null } : prev
@@ -134,6 +138,7 @@ export function WatchIslandPod({
     setConfirmDeleteId(null)
     setLocalUndo(null)
     clearError()
+    clearUndoError()
     clearBusy()
   }, [targetKey])
 
@@ -152,6 +157,15 @@ export function WatchIslandPod({
   }, [localUndoReenabled])
 
   const activeUndo = isControlledUndo ? undo : (localUndoReenabled ? null : localUndo)
+  const activeUndoId = activeUndo?.id ?? ''
+  useEffect(() => {
+    setUndoErrorState(prev => (
+      prev.undoId !== '' && prev.undoId !== activeUndoId ? { targetKey: '', undoId: '', message: '' } : prev
+    ))
+  }, [activeUndoId])
+  const compactUndoError = undoErrorState.targetKey === targetKey && undoErrorState.undoId === activeUndoId
+    ? undoErrorState.message
+    : ''
   const total = active + paused + errorCount
   if (total <= 0 && !activeUndo) return null
 
@@ -163,11 +177,12 @@ export function WatchIslandPod({
   const label = islandBarLabel({ items, active, paused, errorCount, undo: activeUndo })
   const meta = total > 0 && !hasPaused && !hasError && active === 1 ? t('Watching') : undefined
 
-  const runAction = (id, fn, onSuccess) => {
+  const runAction = (id, fn, onSuccess, onError) => {
     if (readOnly || busyId !== null) return
     const actionTargetKey = targetKey
     setBusyState({ targetKey: actionTargetKey, id })
     clearError()
+    clearUndoError()
     void Promise.resolve(fn()).then(
       (res) => {
         releaseBusy(actionTargetKey, id)
@@ -176,9 +191,12 @@ export function WatchIslandPod({
       },
       (failure) => {
         releaseBusy(actionTargetKey, id)
-        if (targetKeyRef.current === actionTargetKey && openRef.current) {
-          setErrorState({ targetKey: actionTargetKey, message: hostText(failure?.message ?? String(failure)) })
+        if (targetKeyRef.current !== actionTargetKey) return
+        const message = hostText(failure?.message ?? String(failure))
+        if (openRef.current) {
+          setErrorState({ targetKey: actionTargetKey, message })
         }
+        onError?.(message, actionTargetKey)
       },
     )
   }
@@ -211,8 +229,14 @@ export function WatchIslandPod({
       entry.id,
       () => actions.eventsWatchToggle(entry.id, true),
       () => {
+        clearUndoError()
         clearDisabledWatchUndo(entry.id)
         if (!isControlledUndo) setLocalUndo(prev => (prev?.id === entry.id ? null : prev))
+      },
+      (message, actionTargetKey) => {
+        setUndoErrorState({ targetKey: actionTargetKey, undoId: entry.id, message })
+        // Renew the undo window so the user has time to read the error and retry.
+        setDisabledWatchUndo(entry)
       },
     )
   }
@@ -261,22 +285,25 @@ export function WatchIslandPod({
   // Last watch in this chat was just disabled: keep a brief compact bar with one-click Undo.
   if (total <= 0 && activeUndo) {
     return h(IslandPod, {
+      dotTone: compactUndoError ? 'danger' : null,
       icon: h(WatchIcon),
       label,
+      meta: compactUndoError || undefined,
       expandable: false,
       barClassName: 'bt-watch-island-bar',
       barAttrs: {
-        role: 'status',
+        role: compactUndoError ? 'alert' : 'status',
         'data-watch-island': '',
-        'data-tone': 'muted',
+        'data-tone': compactUndoError ? 'error' : 'muted',
         'data-watch-undo': activeUndo.id,
+        ...(compactUndoError ? { 'data-watch-undo-error': '' } : {}),
       },
       action: h('button', {
         type: 'button',
         className: 'bt-soft bt-soft-sm bt-island-conn-btn',
         disabled: readOnly || busyId !== null,
         onClick: () => undoDisable(activeUndo),
-      }, t('Undo')),
+      }, compactUndoError ? t('Retry') : t('Undo')),
     })
   }
 

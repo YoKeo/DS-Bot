@@ -439,6 +439,8 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
   const [draft, setDraft] = useState(() => initialDraft(watch, start, roster))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
   const formRef = useRef(null)
 
   const set = patch => setDraft(prev => ({ ...prev, ...patch }))
@@ -516,11 +518,12 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
     }
     void Promise.resolve(actions.eventsWatchSave(payload)).then(
       (res) => {
-        setBusy(false)
+        if (mountedRef.current) setBusy(false)
         if (res?.watch) upsertWatchInStore(res.watch)
         onSaved?.(res?.watch ?? null)
       },
       (failure) => {
+        if (!mountedRef.current) return
         setBusy(false)
         setError(hostText(failure?.message ?? String(failure)))
       },
@@ -1156,6 +1159,8 @@ function TimelineRow({ item, roster, actions }) {
 function DeadLetterRow({ item, roster, actions, readOnly, onReplayed }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
   const env = item.event ?? item.envelope ?? null
   const sourceKind = String(env?.source?.kind ?? item.source?.kind ?? item.sourceKind ?? item.watchKind ?? '').trim()
   const sourceName = String(env?.source?.name ?? item.source?.name ?? item.sourceName ?? item.watchName ?? '').trim()
@@ -1260,34 +1265,64 @@ export function EventsPage({ roster, actions, start = null }) {
   const [dlqError, setDlqError] = useState('')
   const [dlqNotice, setDlqNotice] = useState('')
 
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
+  const formSessionRef = useRef(0)
+  const timelineReqRef = useRef(0)
+  const dlqReqRef = useRef(0)
+
+  const openNewForm = () => {
+    formSessionRef.current += 1
+    setEditingId(null)
+    setAdding(true)
+  }
+  const openEditForm = (targetWatch) => {
+    formSessionRef.current += 1
+    setAdding(false)
+    setEditingId(targetWatch.id)
+  }
+  const closeForm = () => {
+    formSessionRef.current += 1
+    setAdding(false)
+    setEditingId(null)
+  }
+
   const loadTimeline = () => {
     if (typeof actions?.eventsList !== 'function') return
+    const reqId = ++timelineReqRef.current
     setEventsError('')
     void Promise.resolve(actions.eventsList({ limit: 50 })).then(
       (res) => {
+        if (!mountedRef.current || timelineReqRef.current !== reqId) return
         setEvents(Array.isArray(res?.events) ? res.events : [])
         setEventsLoaded(true)
       },
       (failure) => {
-        if (isEventsUnavailableError(failure)) return
+        if (!mountedRef.current || timelineReqRef.current !== reqId) return
         setEventsLoaded(true)
-        setEventsError(hostText(failure?.message ?? String(failure)))
+        setEventsError(isEventsUnavailableError(failure)
+          ? t('Watches are not enabled on this host')
+          : hostText(failure?.message ?? String(failure)))
       },
     )
   }
 
   const loadDlq = () => {
     if (typeof actions?.eventsDlqList !== 'function') return
+    const reqId = ++dlqReqRef.current
     setDlqError('')
     void Promise.resolve(actions.eventsDlqList({ limit: 50 })).then(
       (res) => {
+        if (!mountedRef.current || dlqReqRef.current !== reqId) return
         setDlq(Array.isArray(res?.items) ? res.items : [])
         setDlqLoaded(true)
       },
       (failure) => {
-        if (isEventsUnavailableError(failure)) return
+        if (!mountedRef.current || dlqReqRef.current !== reqId) return
         setDlqLoaded(true)
-        setDlqError(hostText(failure?.message ?? String(failure)))
+        setDlqError(isEventsUnavailableError(failure)
+          ? t('Watches are not enabled on this host')
+          : hostText(failure?.message ?? String(failure)))
       },
     )
   }
@@ -1354,7 +1389,7 @@ export function EventsPage({ roster, actions, start = null }) {
                 type: 'button',
                 className: 'bt-soft bt-soft-sm bt-with-icon',
                 disabled: readOnly,
-                onClick: () => { if (!readOnly) { setEditingId(null); setAdding(true) } },
+                onClick: () => { if (!readOnly) openNewForm() },
               }, h(PlusIcon), t('New watch'))
             : null)
       : null)
@@ -1391,16 +1426,22 @@ export function EventsPage({ roster, actions, start = null }) {
                       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void store.refresh() }, t('Retry'))))
                 : null,
               (adding || editing) && !readOnly
-                ? h(WatchForm, {
-                    key: editing?.id ?? 'new',
-                    watch: editing,
-                    start: ownerFilter ?? start,
-                    roster,
-                    actions,
-                    readOnly,
-                    onSaved: () => { setAdding(false); setEditingId(null) },
-                    onCancel: () => { setAdding(false); setEditingId(null) },
-                  })
+                ? (() => {
+                    const activeFormSession = formSessionRef.current
+                    return h(WatchForm, {
+                      key: editing?.id ?? 'new',
+                      watch: editing,
+                      start: ownerFilter ?? start,
+                      roster,
+                      actions,
+                      readOnly,
+                      onSaved: () => {
+                        if (formSessionRef.current !== activeFormSession) return
+                        closeForm()
+                      },
+                      onCancel: closeForm,
+                    })
+                  })()
                 : null,
               filteredWatches.length === 0
                 ? (!adding && !editing
@@ -1414,7 +1455,7 @@ export function EventsPage({ roster, actions, start = null }) {
                       roster,
                       actions,
                       readOnly,
-                      onEdit: (targetWatch) => { setAdding(false); setEditingId(targetWatch.id) },
+                      onEdit: openEditForm,
                     })))))
       : null,
     tab === 'timeline'
@@ -1466,6 +1507,7 @@ export function EventsPage({ roster, actions, start = null }) {
                       actions,
                       readOnly,
                       onReplayed: (replayedId) => {
+                        dlqReqRef.current += 1
                         setDlq(prev => prev.filter(entry => entry.id !== replayedId))
                         setDlqNotice(t('Event replayed'))
                       },
