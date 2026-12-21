@@ -14,6 +14,7 @@ import {
   clearDisabledWatchUndo,
   DISABLED_UNDO_MS,
   getEventsSnapshot,
+  pauseDisabledWatchUndoTimer,
   refreshWatches,
   removeWatchFromStore,
   setDisabledWatchUndo,
@@ -143,14 +144,14 @@ export function WatchIslandPod({
   }, [targetKey])
 
   useEffect(() => {
-    if (isControlledUndo || !localUndo) return undefined
+    if (isControlledUndo || !localUndo || busyId === localUndo.id) return undefined
     const id = localUndo.id
     const timer = setTimeout(() => {
       setLocalUndo(prev => (prev?.id === id ? null : prev))
     }, DISABLED_UNDO_MS)
     timer?.unref?.()
     return () => clearTimeout(timer)
-  }, [isControlledUndo, localUndo])
+  }, [isControlledUndo, localUndo, busyId])
 
   useEffect(() => {
     if (localUndoReenabled) setLocalUndo(null)
@@ -163,9 +164,8 @@ export function WatchIslandPod({
       prev.undoId !== '' && prev.undoId !== activeUndoId ? { targetKey: '', undoId: '', message: '' } : prev
     ))
   }, [activeUndoId])
-  const compactUndoError = undoErrorState.targetKey === targetKey && undoErrorState.undoId === activeUndoId
-    ? undoErrorState.message
-    : ''
+  const compactUndoError = activeUndo?.error
+    || (undoErrorState.targetKey === targetKey && undoErrorState.undoId === activeUndoId ? undoErrorState.message : '')
   const total = active + paused + errorCount
   if (total <= 0 && !activeUndo) return null
 
@@ -224,7 +224,14 @@ export function WatchIslandPod({
 
   const undoDisable = (entry) => {
     if (!entry || typeof actions?.eventsWatchToggle !== 'function') return
+    if (readOnly || busyId !== null) return
     setConfirmDeleteId(null)
+    // Pause the auto-dismiss timer while the Undo RPC is in flight so a slow
+    // request never unmounts the compact bar before an error can surface.
+    pauseDisabledWatchUndoTimer(entry.id)
+    if (entry.error) {
+      setDisabledWatchUndo({ id: entry.id, name: entry.name, targetKey: entry.targetKey }, { ttlMs: 0 })
+    }
     runAction(
       entry.id,
       () => actions.eventsWatchToggle(entry.id, true),
@@ -235,8 +242,9 @@ export function WatchIslandPod({
       },
       (message, actionTargetKey) => {
         setUndoErrorState({ targetKey: actionTargetKey, undoId: entry.id, message })
-        // Renew the undo window so the user has time to read the error and retry.
-        setDisabledWatchUndo(entry)
+        // Persist error onto the store entry and renew the undo window so even a
+        // remounted compact bar preserves the failure message and Retry button.
+        setDisabledWatchUndo({ id: entry.id, name: entry.name, targetKey: entry.targetKey, error: message })
       },
     )
   }

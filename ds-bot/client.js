@@ -52636,12 +52636,19 @@ var import_react19 = require("react");
 init_i18n();
 init_text();
 var EVENT_FRAME_LINE_RE = /^\[(?:(?:External|Internal)\s+)?Event\b[^\]]*\]$|^\[Trust boundary:[^\]]*\]$|^\[Speculative mode:[^\]]*\]$/i;
+var EXTERNAL_FRAME_RE = /^\[External\s+Event\b|^\[Trust boundary:(?!\s*internal\b)/i;
+var INTERNAL_FRAME_RE = /^\[Internal\s+Event\b|^\[Trust boundary:\s*internal\b/i;
 function parseEnvelopeText(raw) {
   const text = String(raw ?? "").trim();
-  if (text === "") return { title: "", summary: "", lines: [], body: "", hasStructuredHeader: false };
+  if (text === "") return { title: "", summary: "", lines: [], body: "", hasStructuredHeader: false, frameTrust: void 0 };
   const rawLines = text.split(/\r?\n/);
   let idx = 0;
   let hasStructuredHeader = false;
+  let frameTrust;
+  const inspectFrameTrust = (line) => {
+    if (EXTERNAL_FRAME_RE.test(line)) frameTrust = "external_untrusted";
+    else if (frameTrust !== "external_untrusted" && INTERNAL_FRAME_RE.test(line)) frameTrust = "internal";
+  };
   while (idx < rawLines.length) {
     const trimmed2 = rawLines[idx].trim();
     if (trimmed2 === "") {
@@ -52649,12 +52656,14 @@ function parseEnvelopeText(raw) {
       continue;
     }
     if (EVENT_FRAME_LINE_RE.test(trimmed2)) {
+      inspectFrameTrust(trimmed2);
       hasStructuredHeader = true;
       idx += 1;
       continue;
     }
     const inlineFrame = /^\[(?:(?:External|Internal)\s+)?Event[^\]]*\]\s+(.+)$/i.exec(trimmed2);
     if (inlineFrame) {
+      inspectFrameTrust(trimmed2);
       rawLines[idx] = inlineFrame[1];
       hasStructuredHeader = true;
     }
@@ -52686,7 +52695,7 @@ function parseEnvelopeText(raw) {
   }
   const body = rawLines.slice(idx).join("\n").trim();
   const lines = body ? body.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : [];
-  return { title: parsedTitle, summary: parsedSummary, lines, body, hasStructuredHeader };
+  return { title: parsedTitle, summary: parsedSummary, lines, body, hasStructuredHeader, frameTrust };
 }
 function parseEventTrigger(source = {}, content = null) {
   const rawSrc = source && typeof source === "object" ? source : {};
@@ -52700,7 +52709,7 @@ function parseEventTrigger(source = {}, content = null) {
   const actor = String(env.source?.actor ?? src.source?.actor ?? src.actor ?? "").trim();
   const rawTrust = env.trust ?? src.trust;
   const actorTrusted = env.source?.actorTrusted ?? src.source?.actorTrusted ?? src.actorTrusted;
-  const isExternal = isExternalEventTrust({ trust: rawTrust, actorTrusted, sourceKind });
+  const isExternal = isExternalEventTrust({ trust: rawTrust || parsed.frameTrust, actorTrusted, sourceKind }) || parsed.frameTrust === "external_untrusted";
   const explicitTitle = String(env.title ?? src.title ?? "").trim();
   const explicitSummary = String(env.summary ?? src.summary ?? "").trim();
   const title = explicitTitle || parsed.title || explicitSummary || parsed.summary || parsed.lines[0] || t("Event");
@@ -52724,7 +52733,7 @@ function parseEventTrigger(source = {}, content = null) {
 function EventMessageRow({ event: rawEvent, source, content, time, actions }) {
   const event = rawEvent && typeof rawEvent === "object" ? rawEvent : source && typeof source === "object" ? parseEventTrigger(source, content) : null;
   if (!event || typeof event !== "object") return null;
-  const isExternal = event.trust === "external_untrusted";
+  const isExternal = isExternalEventTrust(event);
   const trust = isExternal ? "external_untrusted" : "internal";
   const sourceText = [
     event.sourceKind ? kindLabel(event.sourceKind) : "",
@@ -93084,7 +93093,8 @@ function setDisabledWatchUndo(entry, { ttlMs = DISABLED_UNDO_MS } = {}) {
   const normalized2 = {
     id: String(entry.id),
     name: String(entry.name ?? ""),
-    targetKey: String(entry.targetKey ?? "")
+    targetKey: String(entry.targetKey ?? ""),
+    ...entry.error ? { error: String(entry.error) } : {}
   };
   emit({ ...state, disabledUndo: normalized2 });
   if (ttlMs > 0 && typeof setTimeout === "function") {
@@ -93096,6 +93106,12 @@ function setDisabledWatchUndo(entry, { ttlMs = DISABLED_UNDO_MS } = {}) {
     }, ttlMs);
     disabledUndoTimer?.unref?.();
   }
+  return state;
+}
+function pauseDisabledWatchUndoTimer(id = null) {
+  if (state.disabledUndo === null) return state;
+  if (id !== null && state.disabledUndo.id !== id) return state;
+  clearUndoTimer();
   return state;
 }
 function clearDisabledWatchUndo(id = null) {
@@ -93543,10 +93559,22 @@ function buildConfig(draft, existingWatch = null) {
     }
     case "http": {
       const statusCodes = parseStatusCodes(draft.httpExpectedStatus) ?? [];
+      const nextUrl = draft.httpUrl.trim();
+      let sameOrigin = false;
+      if (existingCfg.url) {
+        try {
+          const prevOrigin = new URL(String(existingCfg.url).trim()).origin;
+          const nextOrigin = new URL(nextUrl).origin;
+          sameOrigin = prevOrigin !== "null" && prevOrigin === nextOrigin;
+        } catch {
+          sameOrigin = false;
+        }
+      }
+      const preservedKeys = sameOrigin ? ["headers", "authSecret", "approvedOrigin", "secretApprovedBy", "maxBodyBytes"] : ["maxBodyBytes"];
       return {
         ...shared2,
-        ...pickPreserved(existingCfg, ["headers", "authSecret", "approvedOrigin", "secretApprovedBy", "maxBodyBytes"]),
-        url: draft.httpUrl.trim(),
+        ...pickPreserved(existingCfg, preservedKeys),
+        url: nextUrl,
         method: draft.httpMethod === "HEAD" ? "HEAD" : "GET",
         mode: HTTP_MODE_SET.has(draft.httpMode) ? draft.httpMode : "both",
         expectedStatus: statusCodes.length > 0 ? statusCodes : null
@@ -115697,14 +115725,14 @@ function WatchIslandPod({
     clearBusy();
   }, [targetKey]);
   (0, import_react122.useEffect)(() => {
-    if (isControlledUndo || !localUndo) return void 0;
+    if (isControlledUndo || !localUndo || busyId === localUndo.id) return void 0;
     const id = localUndo.id;
     const timer3 = setTimeout(() => {
       setLocalUndo((prev) => prev?.id === id ? null : prev);
     }, DISABLED_UNDO_MS);
     timer3?.unref?.();
     return () => clearTimeout(timer3);
-  }, [isControlledUndo, localUndo]);
+  }, [isControlledUndo, localUndo, busyId]);
   (0, import_react122.useEffect)(() => {
     if (localUndoReenabled) setLocalUndo(null);
   }, [localUndoReenabled]);
@@ -115713,7 +115741,7 @@ function WatchIslandPod({
   (0, import_react122.useEffect)(() => {
     setUndoErrorState((prev) => prev.undoId !== "" && prev.undoId !== activeUndoId ? { targetKey: "", undoId: "", message: "" } : prev);
   }, [activeUndoId]);
-  const compactUndoError = undoErrorState.targetKey === targetKey && undoErrorState.undoId === activeUndoId ? undoErrorState.message : "";
+  const compactUndoError = activeUndo?.error || (undoErrorState.targetKey === targetKey && undoErrorState.undoId === activeUndoId ? undoErrorState.message : "");
   const total = active + paused + errorCount;
   if (total <= 0 && !activeUndo) return null;
   const badgeCount = items.length > 0 ? items.length : total;
@@ -115768,7 +115796,12 @@ function WatchIslandPod({
   };
   const undoDisable = (entry) => {
     if (!entry || typeof actions?.eventsWatchToggle !== "function") return;
+    if (readOnly || busyId !== null) return;
     setConfirmDeleteId(null);
+    pauseDisabledWatchUndoTimer(entry.id);
+    if (entry.error) {
+      setDisabledWatchUndo({ id: entry.id, name: entry.name, targetKey: entry.targetKey }, { ttlMs: 0 });
+    }
     runAction(
       entry.id,
       () => actions.eventsWatchToggle(entry.id, true),
@@ -115779,7 +115812,7 @@ function WatchIslandPod({
       },
       (message, actionTargetKey) => {
         setUndoErrorState({ targetKey: actionTargetKey, undoId: entry.id, message });
-        setDisabledWatchUndo(entry);
+        setDisabledWatchUndo({ id: entry.id, name: entry.name, targetKey: entry.targetKey, error: message });
       }
     );
   };

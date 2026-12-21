@@ -312,10 +312,24 @@ function buildConfig(draft, existingWatch = null) {
     }
     case 'http': {
       const statusCodes = parseStatusCodes(draft.httpExpectedStatus) ?? []
+      const nextUrl = draft.httpUrl.trim()
+      let sameOrigin = false
+      if (existingCfg.url) {
+        try {
+          const prevOrigin = new URL(String(existingCfg.url).trim()).origin
+          const nextOrigin = new URL(nextUrl).origin
+          sameOrigin = prevOrigin !== 'null' && prevOrigin === nextOrigin
+        } catch {
+          sameOrigin = false
+        }
+      }
+      const preservedKeys = sameOrigin
+        ? ['headers', 'authSecret', 'approvedOrigin', 'secretApprovedBy', 'maxBodyBytes']
+        : ['maxBodyBytes']
       return {
         ...shared,
-        ...pickPreserved(existingCfg, ['headers', 'authSecret', 'approvedOrigin', 'secretApprovedBy', 'maxBodyBytes']),
-        url: draft.httpUrl.trim(),
+        ...pickPreserved(existingCfg, preservedKeys),
+        url: nextUrl,
         method: draft.httpMethod === 'HEAD' ? 'HEAD' : 'GET',
         mode: HTTP_MODE_SET.has(draft.httpMode) ? draft.httpMode : 'both',
         expectedStatus: statusCodes.length > 0 ? statusCodes : null,

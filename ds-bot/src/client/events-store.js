@@ -129,6 +129,7 @@ export function setDisabledWatchUndo(entry, { ttlMs = DISABLED_UNDO_MS } = {}) {
     id: String(entry.id),
     name: String(entry.name ?? ''),
     targetKey: String(entry.targetKey ?? ''),
+    ...(entry.error ? { error: String(entry.error) } : {}),
   }
   emit({ ...state, disabledUndo: normalized })
   if (ttlMs > 0 && typeof setTimeout === 'function') {
@@ -140,6 +141,13 @@ export function setDisabledWatchUndo(entry, { ttlMs = DISABLED_UNDO_MS } = {}) {
     }, ttlMs)
     disabledUndoTimer?.unref?.()
   }
+  return state
+}
+
+export function pauseDisabledWatchUndoTimer(id = null) {
+  if (state.disabledUndo === null) return state
+  if (id !== null && state.disabledUndo.id !== id) return state
+  clearUndoTimer()
   return state
 }
 

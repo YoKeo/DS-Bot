@@ -8,23 +8,32 @@ import { clockLabel, contentText, messageClock } from './text.js'
 import { isExternalEventTrust, kindLabel, WatchIcon } from './events-format.js'
 
 const EVENT_FRAME_LINE_RE = /^\[(?:(?:External|Internal)\s+)?Event\b[^\]]*\]$|^\[Trust boundary:[^\]]*\]$|^\[Speculative mode:[^\]]*\]$/i
+const EXTERNAL_FRAME_RE = /^\[External\s+Event\b|^\[Trust boundary:(?!\s*internal\b)/i
+const INTERNAL_FRAME_RE = /^\[Internal\s+Event\b|^\[Trust boundary:\s*internal\b/i
 
 function parseEnvelopeText(raw) {
   const text = String(raw ?? '').trim()
-  if (text === '') return { title: '', summary: '', lines: [], body: '', hasStructuredHeader: false }
+  if (text === '') return { title: '', summary: '', lines: [], body: '', hasStructuredHeader: false, frameTrust: undefined }
   const rawLines = text.split(/\r?\n/)
   let idx = 0
   let hasStructuredHeader = false
+  let frameTrust
+  const inspectFrameTrust = (line) => {
+    if (EXTERNAL_FRAME_RE.test(line)) frameTrust = 'external_untrusted'
+    else if (frameTrust !== 'external_untrusted' && INTERNAL_FRAME_RE.test(line)) frameTrust = 'internal'
+  }
   while (idx < rawLines.length) {
     const trimmed = rawLines[idx].trim()
     if (trimmed === '') { idx += 1; continue }
     if (EVENT_FRAME_LINE_RE.test(trimmed)) {
+      inspectFrameTrust(trimmed)
       hasStructuredHeader = true
       idx += 1
       continue
     }
     const inlineFrame = /^\[(?:(?:External|Internal)\s+)?Event[^\]]*\]\s+(.+)$/i.exec(trimmed)
     if (inlineFrame) {
+      inspectFrameTrust(trimmed)
       rawLines[idx] = inlineFrame[1]
       hasStructuredHeader = true
     }
@@ -53,7 +62,7 @@ function parseEnvelopeText(raw) {
   }
   const body = rawLines.slice(idx).join('\n').trim()
   const lines = body ? body.split(/\r?\n/).map(l => l.trim()).filter(Boolean) : []
-  return { title: parsedTitle, summary: parsedSummary, lines, body, hasStructuredHeader }
+  return { title: parsedTitle, summary: parsedSummary, lines, body, hasStructuredHeader, frameTrust }
 }
 
 export function parseEventTrigger(source = {}, content = null) {
@@ -80,7 +89,8 @@ export function parseEventTrigger(source = {}, content = null) {
   const actor = String(env.source?.actor ?? src.source?.actor ?? src.actor ?? '').trim()
   const rawTrust = env.trust ?? src.trust
   const actorTrusted = env.source?.actorTrusted ?? src.source?.actorTrusted ?? src.actorTrusted
-  const isExternal = isExternalEventTrust({ trust: rawTrust, actorTrusted, sourceKind })
+  const isExternal = isExternalEventTrust({ trust: rawTrust || parsed.frameTrust, actorTrusted, sourceKind })
+    || parsed.frameTrust === 'external_untrusted'
 
   const explicitTitle = String(env.title ?? src.title ?? '').trim()
   const explicitSummary = String(env.summary ?? src.summary ?? '').trim()
@@ -111,7 +121,7 @@ export function EventMessageRow({ event: rawEvent, source, content, time, action
     ? rawEvent
     : (source && typeof source === 'object' ? parseEventTrigger(source, content) : null)
   if (!event || typeof event !== 'object') return null
-  const isExternal = event.trust === 'external_untrusted'
+  const isExternal = isExternalEventTrust(event)
   const trust = isExternal ? 'external_untrusted' : 'internal'
   const sourceText = [
     event.sourceKind ? kindLabel(event.sourceKind) : '',
