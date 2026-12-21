@@ -52709,7 +52709,7 @@ function parseEventTrigger(source = {}, content = null) {
   const actor = String(env.source?.actor ?? src.source?.actor ?? src.actor ?? "").trim();
   const rawTrust = env.trust ?? src.trust;
   const actorTrusted = env.source?.actorTrusted ?? src.source?.actorTrusted ?? src.actorTrusted;
-  const isExternal = isExternalEventTrust({ trust: rawTrust || parsed.frameTrust, actorTrusted, sourceKind }) || parsed.frameTrust === "external_untrusted";
+  const isExternal = isExternalEventTrust({ trust: rawTrust, actorTrusted, sourceKind }) || parsed.frameTrust === "external_untrusted";
   const explicitTitle = String(env.title ?? src.title ?? "").trim();
   const explicitSummary = String(env.summary ?? src.summary ?? "").trim();
   const title = explicitTitle || parsed.title || explicitSummary || parsed.summary || parsed.lines[0] || t("Event");
@@ -94345,50 +94345,67 @@ function WatchRow({ watch: watch2, roster, actions, readOnly, onEdit }) {
   const [confirming, setConfirming] = (0, import_react87.useState)(false);
   const [feedback, setFeedback] = (0, import_react87.useState)(null);
   const [error, setError] = (0, import_react87.useState)("");
+  const mountedRef = (0, import_react87.useRef)(true);
+  (0, import_react87.useEffect)(() => () => {
+    mountedRef.current = false;
+  }, []);
   (0, import_react87.useEffect)(() => {
     if (!confirming) return void 0;
     const timer3 = setTimeout(() => setConfirming(false), 3e3);
     return () => clearTimeout(timer3);
   }, [confirming]);
+  const locked = readOnly || busy || polling;
   const toggle = (nextEnabled) => {
-    if (readOnly || busy || typeof actions?.eventsWatchToggle !== "function") return;
+    if (locked || typeof actions?.eventsWatchToggle !== "function") return;
     setBusy(true);
     setError("");
     void Promise.resolve(actions.eventsWatchToggle(watch2.id, nextEnabled)).then(
       (res) => {
+        if (!mountedRef.current) return;
         setBusy(false);
-        if (res?.watch) upsertWatchInStore(res.watch);
+        if (res?.watch && getEventsSnapshot().watches.some((w) => w.id === watch2.id)) {
+          upsertWatchInStore(res.watch);
+        }
       },
       (failure) => {
+        if (!mountedRef.current) return;
         setBusy(false);
         setError(hostText(failure?.message ?? String(failure)));
       }
     );
   };
   const resume = () => {
-    if (readOnly || busy || typeof actions?.eventsWatchResume !== "function") return;
+    if (locked || typeof actions?.eventsWatchResume !== "function") return;
     setBusy(true);
     setError("");
     void Promise.resolve(actions.eventsWatchResume(watch2.id)).then(
       (res) => {
+        if (!mountedRef.current) return;
         setBusy(false);
-        if (res?.watch) upsertWatchInStore(res.watch);
+        if (res?.watch && getEventsSnapshot().watches.some((w) => w.id === watch2.id)) {
+          upsertWatchInStore(res.watch);
+        }
       },
       (failure) => {
+        if (!mountedRef.current) return;
         setBusy(false);
         setError(hostText(failure?.message ?? String(failure)));
       }
     );
   };
   const poll = () => {
-    if (readOnly || busy || polling || typeof actions?.eventsWatchPoll !== "function") return;
+    if (locked || typeof actions?.eventsWatchPoll !== "function") return;
+    setConfirming(false);
     setPolling(true);
     setError("");
     setFeedback(null);
     void Promise.resolve(actions.eventsWatchPoll(watch2.id)).then(
       (res) => {
+        if (!mountedRef.current) return;
         setPolling(false);
-        if (res?.watch) upsertWatchInStore(res.watch);
+        if (res?.watch && getEventsSnapshot().watches.some((w) => w.id === watch2.id)) {
+          upsertWatchInStore(res.watch);
+        }
         if (res?.ok === false) {
           const detail = res.error ?? res.reason;
           setError(detail ? hostText(String(detail)) : t("Check failed"));
@@ -94402,13 +94419,14 @@ function WatchRow({ watch: watch2, roster, actions, readOnly, onEdit }) {
         setFeedback(emitted === 1 ? t("Triggered 1 event") : emitted > 1 ? t("Triggered {count} events", { count: emitted }) : t("No new events"));
       },
       (failure) => {
+        if (!mountedRef.current) return;
         setPolling(false);
         setError(hostText(failure?.message ?? String(failure)));
       }
     );
   };
   const remove = () => {
-    if (readOnly || busy || typeof actions?.eventsWatchDelete !== "function") return;
+    if (locked || typeof actions?.eventsWatchDelete !== "function") return;
     if (!confirming) {
       setConfirming(true);
       return;
@@ -94420,6 +94438,7 @@ function WatchRow({ watch: watch2, roster, actions, readOnly, onEdit }) {
         removeWatchFromStore(watch2.id);
       },
       (failure) => {
+        if (!mountedRef.current) return;
         setBusy(false);
         setConfirming(false);
         setError(hostText(failure?.message ?? String(failure)));
@@ -94476,18 +94495,18 @@ function WatchRow({ watch: watch2, roster, actions, readOnly, onEdit }) {
         watch2.status === "paused" || watch2.status === "error" ? (0, import_react87.createElement)("button", {
           type: "button",
           className: "bt-soft bt-soft-sm bt-with-icon",
-          disabled: busy || readOnly,
+          disabled: locked,
           onClick: resume
         }, (0, import_react87.createElement)(ResumeIcon), t("Resume")) : (0, import_react87.createElement)(Switch, {
           on: watch2.enabled === true,
           label: watch2.enabled ? t("Disable watch") : t("Enable watch"),
-          disabled: busy || readOnly,
+          disabled: locked,
           onChange: toggle
         }),
         (0, import_react87.createElement)("button", {
           type: "button",
           className: "bt-mini bt-ev-act-btn",
-          disabled: busy || polling || readOnly,
+          disabled: locked,
           "data-spinning": polling || void 0,
           "aria-label": t("Check now"),
           title: t("Check now"),
@@ -94496,16 +94515,18 @@ function WatchRow({ watch: watch2, roster, actions, readOnly, onEdit }) {
         (0, import_react87.createElement)("button", {
           type: "button",
           className: "bt-mini bt-ev-act-btn",
-          disabled: busy || readOnly,
+          disabled: locked,
           "aria-label": t("Edit watch"),
           title: t("Edit watch"),
-          onClick: () => onEdit(watch2)
+          onClick: () => {
+            if (!locked) onEdit(watch2);
+          }
         }, (0, import_react87.createElement)(PencilIcon)),
         (0, import_react87.createElement)("button", {
           type: "button",
           className: "bt-mini bt-ev-act-btn bt-ev-del-btn",
           "data-confirm": confirming || void 0,
-          disabled: busy || readOnly,
+          disabled: locked,
           "aria-label": confirming ? t("Click again to delete") : t("Delete watch"),
           title: confirming ? void 0 : t("Delete watch"),
           onClick: remove
@@ -115751,7 +115772,7 @@ function WatchIslandPod({
   const dotTone = hasError ? "danger" : hasPaused ? "warn" : total > 0 ? "green" : null;
   const label = islandBarLabel({ items, active, paused, errorCount, undo: activeUndo });
   const meta = total > 0 && !hasPaused && !hasError && active === 1 ? t("Watching") : void 0;
-  const runAction = (id, fn2, onSuccess, onError) => {
+  const runAction = (id, fn2, onSuccess, onError, onStaleError) => {
     if (readOnly || busyId !== null) return;
     const actionTargetKey = targetKey;
     setBusyState({ targetKey: actionTargetKey, id });
@@ -115765,8 +115786,11 @@ function WatchIslandPod({
       },
       (failure) => {
         releaseBusy(actionTargetKey, id);
-        if (targetKeyRef.current !== actionTargetKey) return;
         const message = hostText(failure?.message ?? String(failure));
+        if (targetKeyRef.current !== actionTargetKey) {
+          onStaleError?.(message, actionTargetKey);
+          return;
+        }
         if (openRef.current) {
           setErrorState({ targetKey: actionTargetKey, message });
         }
@@ -115812,6 +115836,9 @@ function WatchIslandPod({
       },
       (message, actionTargetKey) => {
         setUndoErrorState({ targetKey: actionTargetKey, undoId: entry.id, message });
+        setDisabledWatchUndo({ id: entry.id, name: entry.name, targetKey: entry.targetKey, error: message });
+      },
+      (message) => {
         setDisabledWatchUndo({ id: entry.id, name: entry.name, targetKey: entry.targetKey, error: message });
       }
     );

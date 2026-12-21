@@ -177,7 +177,7 @@ export function WatchIslandPod({
   const label = islandBarLabel({ items, active, paused, errorCount, undo: activeUndo })
   const meta = total > 0 && !hasPaused && !hasError && active === 1 ? t('Watching') : undefined
 
-  const runAction = (id, fn, onSuccess, onError) => {
+  const runAction = (id, fn, onSuccess, onError, onStaleError) => {
     if (readOnly || busyId !== null) return
     const actionTargetKey = targetKey
     setBusyState({ targetKey: actionTargetKey, id })
@@ -191,8 +191,11 @@ export function WatchIslandPod({
       },
       (failure) => {
         releaseBusy(actionTargetKey, id)
-        if (targetKeyRef.current !== actionTargetKey) return
         const message = hostText(failure?.message ?? String(failure))
+        if (targetKeyRef.current !== actionTargetKey) {
+          onStaleError?.(message, actionTargetKey)
+          return
+        }
         if (openRef.current) {
           setErrorState({ targetKey: actionTargetKey, message })
         }
@@ -244,6 +247,11 @@ export function WatchIslandPod({
         setUndoErrorState({ targetKey: actionTargetKey, undoId: entry.id, message })
         // Persist error onto the store entry and renew the undo window so even a
         // remounted compact bar preserves the failure message and Retry button.
+        setDisabledWatchUndo({ id: entry.id, name: entry.name, targetKey: entry.targetKey, error: message })
+      },
+      (message) => {
+        // User switched chats while Undo was in flight and the timer was paused:
+        // restore a bounded expiry window (or clear on expiry) so store state never leaks.
         setDisabledWatchUndo({ id: entry.id, name: entry.name, targetKey: entry.targetKey, error: message })
       },
     )

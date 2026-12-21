@@ -89,7 +89,7 @@ export function parseEventTrigger(source = {}, content = null) {
   const actor = String(env.source?.actor ?? src.source?.actor ?? src.actor ?? '').trim()
   const rawTrust = env.trust ?? src.trust
   const actorTrusted = env.source?.actorTrusted ?? src.source?.actorTrusted ?? src.actorTrusted
-  const isExternal = isExternalEventTrust({ trust: rawTrust || parsed.frameTrust, actorTrusted, sourceKind })
+  const isExternal = isExternalEventTrust({ trust: rawTrust, actorTrusted, sourceKind })
     || parsed.frameTrust === 'external_untrusted'
 
   const explicitTitle = String(env.title ?? src.title ?? '').trim()

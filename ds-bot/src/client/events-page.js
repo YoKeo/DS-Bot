@@ -46,6 +46,7 @@ import {
   WORK_EVENT_OPTIONS,
 } from './events-format.js'
 import {
+  getEventsSnapshot,
   isEventsUnavailableError,
   removeWatchFromStore,
   targetKeyOf,
@@ -938,6 +939,8 @@ function WatchRow({ watch, roster, actions, readOnly, onEdit }) {
   const [confirming, setConfirming] = useState(false)
   const [feedback, setFeedback] = useState(null)
   const [error, setError] = useState('')
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
 
   useEffect(() => {
     if (!confirming) return undefined
@@ -945,16 +948,22 @@ function WatchRow({ watch, roster, actions, readOnly, onEdit }) {
     return () => clearTimeout(timer)
   }, [confirming])
 
+  const locked = readOnly || busy || polling
+
   const toggle = (nextEnabled) => {
-    if (readOnly || busy || typeof actions?.eventsWatchToggle !== 'function') return
+    if (locked || typeof actions?.eventsWatchToggle !== 'function') return
     setBusy(true)
     setError('')
     void Promise.resolve(actions.eventsWatchToggle(watch.id, nextEnabled)).then(
       (res) => {
+        if (!mountedRef.current) return
         setBusy(false)
-        if (res?.watch) upsertWatchInStore(res.watch)
+        if (res?.watch && getEventsSnapshot().watches.some(w => w.id === watch.id)) {
+          upsertWatchInStore(res.watch)
+        }
       },
       (failure) => {
+        if (!mountedRef.current) return
         setBusy(false)
         setError(hostText(failure?.message ?? String(failure)))
       },
@@ -962,15 +971,19 @@ function WatchRow({ watch, roster, actions, readOnly, onEdit }) {
   }
 
   const resume = () => {
-    if (readOnly || busy || typeof actions?.eventsWatchResume !== 'function') return
+    if (locked || typeof actions?.eventsWatchResume !== 'function') return
     setBusy(true)
     setError('')
     void Promise.resolve(actions.eventsWatchResume(watch.id)).then(
       (res) => {
+        if (!mountedRef.current) return
         setBusy(false)
-        if (res?.watch) upsertWatchInStore(res.watch)
+        if (res?.watch && getEventsSnapshot().watches.some(w => w.id === watch.id)) {
+          upsertWatchInStore(res.watch)
+        }
       },
       (failure) => {
+        if (!mountedRef.current) return
         setBusy(false)
         setError(hostText(failure?.message ?? String(failure)))
       },
@@ -978,14 +991,18 @@ function WatchRow({ watch, roster, actions, readOnly, onEdit }) {
   }
 
   const poll = () => {
-    if (readOnly || busy || polling || typeof actions?.eventsWatchPoll !== 'function') return
+    if (locked || typeof actions?.eventsWatchPoll !== 'function') return
+    setConfirming(false)
     setPolling(true)
     setError('')
     setFeedback(null)
     void Promise.resolve(actions.eventsWatchPoll(watch.id)).then(
       (res) => {
+        if (!mountedRef.current) return
         setPolling(false)
-        if (res?.watch) upsertWatchInStore(res.watch)
+        if (res?.watch && getEventsSnapshot().watches.some(w => w.id === watch.id)) {
+          upsertWatchInStore(res.watch)
+        }
         if (res?.ok === false) {
           const detail = res.error ?? res.reason
           setError(detail ? hostText(String(detail)) : t('Check failed'))
@@ -1001,6 +1018,7 @@ function WatchRow({ watch, roster, actions, readOnly, onEdit }) {
         setFeedback(emitted === 1 ? t('Triggered 1 event') : emitted > 1 ? t('Triggered {count} events', { count: emitted }) : t('No new events'))
       },
       (failure) => {
+        if (!mountedRef.current) return
         setPolling(false)
         setError(hostText(failure?.message ?? String(failure)))
       },
@@ -1008,13 +1026,14 @@ function WatchRow({ watch, roster, actions, readOnly, onEdit }) {
   }
 
   const remove = () => {
-    if (readOnly || busy || typeof actions?.eventsWatchDelete !== 'function') return
+    if (locked || typeof actions?.eventsWatchDelete !== 'function') return
     if (!confirming) { setConfirming(true); return }
     setBusy(true)
     setError('')
     void Promise.resolve(actions.eventsWatchDelete(watch.id)).then(
       () => { removeWatchFromStore(watch.id) },
       (failure) => {
+        if (!mountedRef.current) return
         setBusy(false)
         setConfirming(false)
         setError(hostText(failure?.message ?? String(failure)))
@@ -1063,19 +1082,19 @@ function WatchRow({ watch, roster, actions, readOnly, onEdit }) {
         ? h('button', {
             type: 'button',
             className: 'bt-soft bt-soft-sm bt-with-icon',
-            disabled: busy || readOnly,
+            disabled: locked,
             onClick: resume,
           }, h(ResumeIcon), t('Resume'))
         : h(Switch, {
             on: watch.enabled === true,
             label: watch.enabled ? t('Disable watch') : t('Enable watch'),
-            disabled: busy || readOnly,
+            disabled: locked,
             onChange: toggle,
           }),
       h('button', {
         type: 'button',
         className: 'bt-mini bt-ev-act-btn',
-        disabled: busy || polling || readOnly,
+        disabled: locked,
         'data-spinning': polling || undefined,
         'aria-label': t('Check now'),
         title: t('Check now'),
@@ -1084,16 +1103,16 @@ function WatchRow({ watch, roster, actions, readOnly, onEdit }) {
       h('button', {
         type: 'button',
         className: 'bt-mini bt-ev-act-btn',
-        disabled: busy || readOnly,
+        disabled: locked,
         'aria-label': t('Edit watch'),
         title: t('Edit watch'),
-        onClick: () => onEdit(watch),
+        onClick: () => { if (!locked) onEdit(watch) },
       }, h(PencilIcon)),
       h('button', {
         type: 'button',
         className: 'bt-mini bt-ev-act-btn bt-ev-del-btn',
         'data-confirm': confirming || undefined,
-        disabled: busy || readOnly,
+        disabled: locked,
         'aria-label': confirming ? t('Click again to delete') : t('Delete watch'),
         title: confirming ? undefined : t('Delete watch'),
         onClick: remove,
